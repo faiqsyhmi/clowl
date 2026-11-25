@@ -1,0 +1,8 @@
+# Types and tsconfig the Claude Code engine writes while the plugin loads.
+.claude-plugin/types/
+# Build output: the owl is built into %LOCALAPPDATA%\clowl, never here.
+*.exe
+*.exe.config
+hooks/register.js
+types/index.js
+*.log

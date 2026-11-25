@@ -1,0 +1,9 @@
+{
+  "name": "clowl",
+  "version": "0.3.0",
+  "description": "Night Owl Dark theme, plus an always-on-top owl (Windows) that shows Claude's sessions and opens them from a radial menu",
+  "author": { "name": "Muhammad Faiq Syahmi" },
+  "repository": "https://github.com/faiqsyhmi/clowl",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
