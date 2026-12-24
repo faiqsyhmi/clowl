@@ -4,8 +4,8 @@ A Claude Code plugin with two parts:
 
 - **Night Owl Dark**: a deep-navy dark theme for the Claude desktop and mobile apps.
 - **clowl** (Windows only): an owl icon among the taskbar's hidden icons (the **^** arrow). Click it
-  for a list of today's tasks. It can also put a small owl on the desktop that stays on top of
-  every app and shows whether Claude is working, done or idle across all your running sessions.
+  for a list of today's tasks. A small owl on the desktop stays on top of every app and shows
+  whether Claude is working, done or idle across all your running sessions.
 
 | Desktop owl | Means |
 | --- | --- |
@@ -29,7 +29,7 @@ claude plugin install clowl@clowl --scope user
 ```
 
 Start a new session afterwards. The theme applies straight away; on Windows the owl
-icon appears among the hidden icons.
+appears on the desktop, in the bottom-right corner the first time, with its icon among the hidden icons.
 
 Remove it with `claude plugin uninstall clowl@clowl`.
 
@@ -46,7 +46,8 @@ Start-Process "$env:LOCALAPPDATA\clowl\clowl.exe" "`"$env:LOCALAPPDATA\clowl\ses
 
 ## The desktop owl
 
-Hidden until you turn on "Show owl on desktop"; the choice is remembered.
+Shown from the start. "Hide owl" hides it and "Show owl on desktop" in the hidden icon's menu brings
+it back; the choice is remembered.
 
 - **Click** the owl to open or close today's task list (see below).
 - **Hold** the owl for a moment to open a radial menu of the running sessions. Move toward a session and let go to

@@ -1,7 +1,7 @@
 {
   "name": "clowl",
-  "version": "0.6.0",
-  "description": "Night Owl Dark theme, plus an owl (Windows) in the hidden icons that lists today's tasks, and an optional desktop owl that shows Claude's sessions",
+  "version": "0.6.1",
+  "description": "Night Owl Dark theme, plus an owl (Windows) in the hidden icons that lists today's tasks, and a desktop owl that shows Claude's sessions",
   "author": { "name": "Muhammad Faiq Syahmi" },
   "repository": "https://github.com/faiqsyhmi/clowl",
   "license": "MIT",

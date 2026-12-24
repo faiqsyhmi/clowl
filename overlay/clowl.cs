@@ -1,5 +1,5 @@
 // clowl: an owl icon in the taskbar's hidden icons that opens today's task list, and an
-// optional always-on-top desktop owl that mirrors Claude's sessions.
+// always-on-top desktop owl that mirrors Claude's sessions.
 // Each session's clowl mod writes <sessions dir>/<id>.txt, one field per line:
 // desktop session id, engine process id, mood, detail, folder, title.
 // Click the desktop owl for today's task list (tasks.cs). Press and hold it for a radial menu of
@@ -33,7 +33,7 @@ static class Program
             Native.SetProcessDPIAware();
             var owl = new OwlWindow(args[0]);
             owl.FormClosed += (s, e) => Application.ExitThread();
-            // Without the form: Run(owl) would show the owl, which is hidden by default.
+            // Without the form: Run(owl) would show the owl even when it is hidden.
             Application.Run();
         }
     }
@@ -157,7 +157,7 @@ sealed class OwlWindow : LayeredForm
     const float GridW = 120f, GridH = 124f, ShownScale = 0.8f;
     const int FrameMs = 50, HoldMs = 350, DragSlop = 5;
 
-    readonly string sessionsDir, posPath, tasksPath, showOwlPath;
+    readonly string sessionsDir, posPath, tasksPath, hideOwlPath;
     readonly float dpiScale, scale;
     readonly LayeredCanvas canvas;
     readonly Graphics g;
@@ -204,7 +204,7 @@ sealed class OwlWindow : LayeredForm
         string dir = Path.GetDirectoryName(sessionsDir.TrimEnd('\\', '/'));
         posPath = Path.Combine(dir, "position-px.txt");
         tasksPath = Path.Combine(dir, "tasks.json");
-        showOwlPath = Path.Combine(dir, "show-owl");
+        hideOwlPath = Path.Combine(dir, "hide-owl");
 
         using (var probe = CreateGraphics()) dpiScale = probe.DpiX / 96f;
         scale = dpiScale * ShownScale;
@@ -232,7 +232,7 @@ sealed class OwlWindow : LayeredForm
         holdTimer.Tick += (s, e) => { holdTimer.Stop(); OpenMenu(); };
 
         AddTrayIcon();
-        ShowOwl(File.Exists(showOwlPath));
+        ShowOwl(!File.Exists(hideOwlPath));
     }
 
     void AddTrayIcon()
@@ -257,14 +257,14 @@ sealed class OwlWindow : LayeredForm
         return new Rectangle(area.Right - 1, area.Bottom - 1, 1, 1);
     }
 
-    // The file "show-owl" remembers the choice between starts.
+    // The file "hide-owl" remembers a hidden owl between starts.
     void ShowOwl(bool show)
     {
         showOwlItem.Checked = show;
         try
         {
-            if (show) File.WriteAllText(showOwlPath, "");
-            else File.Delete(showOwlPath);
+            if (show) File.Delete(hideOwlPath);
+            else File.WriteAllText(hideOwlPath, "");
         }
         catch { }
 
