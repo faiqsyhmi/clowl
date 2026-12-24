@@ -5,11 +5,12 @@ $dir = Join-Path $env:LOCALAPPDATA 'clowl'
 $sessions = Join-Path $dir 'sessions'
 New-Item -ItemType Directory -Force -Path $sessions | Out-Null
 
-$source = Join-Path $PSScriptRoot 'clowl.cs'
+$source = 'clowl.cs', 'tasks.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 # The exe lives outside the mod folder, so building it never triggers a mod reload.
 $exe = Join-Path $dir 'clowl.exe'
 
-if (-not (Test-Path $exe) -or (Get-Item $exe).LastWriteTimeUtc -lt (Get-Item $source).LastWriteTimeUtc) {
+$changed = (Get-Item $source).LastWriteTimeUtc | Sort-Object | Select-Object -Last 1
+if (-not (Test-Path $exe) -or (Get-Item $exe).LastWriteTimeUtc -lt $changed) {
     # An older build may be running and holding the file; it is replaced by the new one.
     Get-Process clowl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
