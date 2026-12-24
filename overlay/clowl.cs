@@ -1,7 +1,8 @@
 // clowl: a small always-on-top owl that mirrors Claude's sessions.
 // Each session's clowl mod writes <sessions dir>/<id>.txt, one field per line:
 // desktop session id, engine process id, mood, detail, folder, title.
-// Press and hold the owl for a radial menu of running sessions; pick one to open it.
+// Click the owl for today's task list (tasks.cs). Press and hold it for a radial menu of
+// running sessions; pick one to open it.
 //
 // Built for low memory: per-pixel-alpha layered windows drawn into one reused DIB each,
 // native menus, no JSON library, and the working set trimmed after start-up.
@@ -152,7 +153,7 @@ sealed class OwlWindow : LayeredForm
     const float GridW = 120f, GridH = 124f, ShownScale = 0.8f;
     const int FrameMs = 50, HoldMs = 350, DragSlop = 5;
 
-    readonly string sessionsDir, posPath;
+    readonly string sessionsDir, posPath, tasksPath;
     readonly float dpiScale, scale;
     readonly LayeredCanvas canvas;
     readonly Graphics g;
@@ -187,10 +188,16 @@ sealed class OwlWindow : LayeredForm
     bool pressed;
     RadialMenu menu;
 
+    // A plain click toggles the task list, unless it only dismissed the menu.
+    bool clickOpensTasks, dismissedMenu;
+    TaskList tasks;
+
     public OwlWindow(string sessionsDir)
     {
         this.sessionsDir = sessionsDir;
-        posPath = Path.Combine(Path.GetDirectoryName(sessionsDir.TrimEnd('\\', '/')), "position-px.txt");
+        string dir = Path.GetDirectoryName(sessionsDir.TrimEnd('\\', '/'));
+        posPath = Path.Combine(dir, "position-px.txt");
+        tasksPath = Path.Combine(dir, "tasks.json");
 
         using (var probe = CreateGraphics()) dpiScale = probe.DpiX / 96f;
         scale = dpiScale * ShownScale;
@@ -229,9 +236,19 @@ sealed class OwlWindow : LayeredForm
         Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        // Comes before the click takes focus from the menu, which closes it.
+        if (m.Msg == Native.WM_MOUSEACTIVATE) dismissedMenu = menu != null;
+        base.WndProc(ref m);
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        // The second press of a double click must not close the list again.
+        clickOpensTasks = !dismissedMenu && menu == null && e.Clicks == 1;
+        dismissedMenu = false;
         if (e.Button != MouseButtons.Left) return;
         CloseMenu();
         pressed = true;
@@ -269,23 +286,44 @@ sealed class OwlWindow : LayeredForm
         holdTimer.Stop();
         pressed = false;
         Capture = false;
-        if (menu != null && !menu.ReleaseAt(Control.MousePosition))
+        if (menu != null)
         {
             // Let go without choosing: the menu stays open for a click.
-            menu.WaitForClick();
+            if (!menu.ReleaseAt(Control.MousePosition)) menu.WaitForClick();
         }
+        else if (clickOpensTasks) ToggleTasks();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         timer.Stop();
         CloseMenu();
+        if (tasks != null) tasks.Close();
         canvas.Dispose();
         base.OnFormClosed(e);
     }
 
+    void ToggleTasks()
+    {
+        if (tasks != null)
+        {
+            tasks.Close();
+            return;
+        }
+        tasks = new TaskList(tasksPath, Bounds, dpiScale);
+        tasks.FormClosed += (s, e) =>
+        {
+            tasks = null;
+            GC.Collect();
+            Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
+        };
+        tasks.Show();
+        tasks.Activate();
+    }
+
     void OpenMenu()
     {
+        clickOpensTasks = false;
         ReadSessions();
         var center = new Point(Left + (int)(60 * scale), Top + (int)(62 * scale));
         menu = new RadialMenu(sessions, center, dpiScale);
@@ -365,7 +403,7 @@ sealed class OwlWindow : LayeredForm
 
         string text = found.Count == 0 ? "Claude: no running sessions"
             : "Claude: " + found.Count + (found.Count == 1 ? " session" : " sessions")
-              + (working > 0 ? ", " + working + " working" : "") + "\nHold to pick a session";
+              + (working > 0 ? ", " + working + " working" : "") + "\nClick for today's tasks, hold to pick a session";
         if (text != tipText)
         {
             tipText = text;
@@ -699,7 +737,9 @@ sealed class RadialMenu : LayeredForm
 static class Native
 {
     public const int WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, ULW_ALPHA = 2;
-    public const int WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 2;
+    public const int CS_DROPSHADOW = 0x20000;
+    public const int WM_MOUSEACTIVATE = 0x21, WM_NCHITTEST = 0x84, WM_NCLBUTTONDOWN = 0xA1;
+    public const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTTOP = 12, HTBOTTOM = 15;
     const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, STILL_ACTIVE = 259;
 
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
