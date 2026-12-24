@@ -1,7 +1,8 @@
-// clowl: a small always-on-top owl that mirrors Claude's sessions.
+// clowl: an owl icon in the taskbar's hidden icons that opens today's task list, and an
+// optional always-on-top desktop owl that mirrors Claude's sessions.
 // Each session's clowl mod writes <sessions dir>/<id>.txt, one field per line:
 // desktop session id, engine process id, mood, detail, folder, title.
-// Click the owl for today's task list (tasks.cs). Press and hold it for a radial menu of
+// Click the desktop owl for today's task list (tasks.cs). Press and hold it for a radial menu of
 // running sessions; pick one to open it.
 //
 // Built for low memory: per-pixel-alpha layered windows drawn into one reused DIB each,
@@ -30,7 +31,10 @@ static class Program
         {
             if (!created) return;
             Native.SetProcessDPIAware();
-            Application.Run(new OwlWindow(args[0]));
+            var owl = new OwlWindow(args[0]);
+            owl.FormClosed += (s, e) => Application.ExitThread();
+            // Without the form: Run(owl) would show the owl, which is hidden by default.
+            Application.Run();
         }
     }
 }
@@ -153,11 +157,13 @@ sealed class OwlWindow : LayeredForm
     const float GridW = 120f, GridH = 124f, ShownScale = 0.8f;
     const int FrameMs = 50, HoldMs = 350, DragSlop = 5;
 
-    readonly string sessionsDir, posPath, tasksPath;
+    readonly string sessionsDir, posPath, tasksPath, showOwlPath;
     readonly float dpiScale, scale;
     readonly LayeredCanvas canvas;
     readonly Graphics g;
     readonly ToolTip tip = new ToolTip();
+    readonly NotifyIcon tray = new NotifyIcon();
+    readonly MenuItem showOwlItem = new MenuItem("Show owl on desktop");
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly System.Windows.Forms.Timer holdTimer = new System.Windows.Forms.Timer();
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -198,6 +204,7 @@ sealed class OwlWindow : LayeredForm
         string dir = Path.GetDirectoryName(sessionsDir.TrimEnd('\\', '/'));
         posPath = Path.Combine(dir, "position-px.txt");
         tasksPath = Path.Combine(dir, "tasks.json");
+        showOwlPath = Path.Combine(dir, "show-owl");
 
         using (var probe = CreateGraphics()) dpiScale = probe.DpiX / 96f;
         scale = dpiScale * ShownScale;
@@ -213,7 +220,7 @@ sealed class OwlWindow : LayeredForm
 
         var context = new ContextMenu();
         context.MenuItems.Add("Move to corner", (s, e) => { MoveToCorner(); SavePosition(); });
-        context.MenuItems.Add("Hide owl", (s, e) => Close());
+        context.MenuItems.Add("Hide owl", (s, e) => ShowOwl(false));
         ContextMenu = context;
 
         PlaceWindow();
@@ -223,13 +230,57 @@ sealed class OwlWindow : LayeredForm
         timer.Tick += (s, e) => Tick();
         holdTimer.Interval = HoldMs;
         holdTimer.Tick += (s, e) => { holdTimer.Stop(); OpenMenu(); };
+
+        AddTrayIcon();
+        ShowOwl(File.Exists(showOwlPath));
     }
 
-    protected override void OnShown(EventArgs e)
+    void AddTrayIcon()
     {
-        base.OnShown(e);
-        Tick();
-        timer.Start();
+        using (var stream = typeof(OwlWindow).Assembly.GetManifestResourceStream("hoot.ico"))
+            tray.Icon = new Icon(stream, SystemInformation.SmallIconSize);
+        tray.Text = "clowl: today's tasks";
+        tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleTasks(TrayCorner()); };
+
+        var trayMenu = new ContextMenu();
+        trayMenu.MenuItems.Add("Today's tasks", (s, e) => ToggleTasks(TrayCorner()));
+        trayMenu.MenuItems.Add(showOwlItem);
+        trayMenu.MenuItems.Add("Exit", (s, e) => Close());
+        showOwlItem.Click += (s, e) => ShowOwl(!Visible);
+        tray.ContextMenu = trayMenu;
+        tray.Visible = true;
+    }
+
+    static Rectangle TrayCorner()
+    {
+        var area = Screen.FromPoint(Control.MousePosition).WorkingArea;
+        return new Rectangle(area.Right - 1, area.Bottom - 1, 1, 1);
+    }
+
+    // The file "show-owl" remembers the choice between starts.
+    void ShowOwl(bool show)
+    {
+        showOwlItem.Checked = show;
+        try
+        {
+            if (show) File.WriteAllText(showOwlPath, "");
+            else File.Delete(showOwlPath);
+        }
+        catch { }
+
+        if (show)
+        {
+            Show();
+            ReadSessions();
+            Tick();
+            timer.Start();
+        }
+        else
+        {
+            timer.Stop();
+            CloseMenu();
+            Hide();
+        }
         // Start-up touches far more pages than the loop needs; give them back.
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -291,7 +342,7 @@ sealed class OwlWindow : LayeredForm
             // Let go without choosing: the menu stays open for a click.
             if (!menu.ReleaseAt(Control.MousePosition)) menu.WaitForClick();
         }
-        else if (clickOpensTasks) ToggleTasks();
+        else if (clickOpensTasks) ToggleTasks(Bounds);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -299,18 +350,19 @@ sealed class OwlWindow : LayeredForm
         timer.Stop();
         CloseMenu();
         if (tasks != null) tasks.Close();
+        tray.Dispose();
         canvas.Dispose();
         base.OnFormClosed(e);
     }
 
-    void ToggleTasks()
+    void ToggleTasks(Rectangle beside)
     {
         if (tasks != null)
         {
             tasks.Close();
             return;
         }
-        tasks = new TaskList(tasksPath, Bounds, dpiScale);
+        tasks = new TaskList(tasksPath, beside, dpiScale);
         tasks.FormClosed += (s, e) =>
         {
             tasks = null;

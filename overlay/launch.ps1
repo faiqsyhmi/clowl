@@ -6,16 +6,17 @@ $sessions = Join-Path $dir 'sessions'
 New-Item -ItemType Directory -Force -Path $sessions | Out-Null
 
 $source = 'clowl.cs', 'tasks.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$icon = Join-Path $PSScriptRoot 'hoot.ico'
 # The exe lives outside the mod folder, so building it never triggers a mod reload.
 $exe = Join-Path $dir 'clowl.exe'
 
-$changed = (Get-Item $source).LastWriteTimeUtc | Sort-Object | Select-Object -Last 1
+$changed = (Get-Item ($source + $icon)).LastWriteTimeUtc | Sort-Object | Select-Object -Last 1
 if (-not (Test-Path $exe) -or (Get-Item $exe).LastWriteTimeUtc -lt $changed) {
     # An older build may be running and holding the file; it is replaced by the new one.
     Get-Process clowl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /optimize+ /target:winexe /platform:x64 "/out:$exe" `
+    & $csc /nologo /optimize+ /target:winexe /platform:x64 "/out:$exe" "/win32icon:$icon" "/resource:$icon,hoot.ico" `
         /r:System.Drawing.dll /r:System.Windows.Forms.dll $source | Out-Null
     # Workstation GC without the background GC thread: smaller heap, fewer threads.
     Set-Content -Encoding utf8 -Path "$exe.config" -Value @'
