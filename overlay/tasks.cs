@@ -1,8 +1,9 @@
-// The task list a click on the owl opens: today's Claude sessions, grouped by what they need.
-// It only reads Claude's own files; its size, the on-top switch and the ticks are kept in tasks.json.
+// The task list a click on the owl or its hidden icon opens: today's Claude sessions, grouped by what they need, and
+// the tasks the user typed in. It only reads Claude's own files; its size, the on-top switch, the
+// ticks and the typed tasks are kept in tasks.json.
 //
 // Made on open and disposed on close, so it costs nothing while hidden. The whole list is drawn
-// on one window, with no child controls.
+// on one window; the only child control is the box a task is typed in, while it is open.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -21,9 +22,16 @@ sealed class TaskSession
     public bool Archived;
 }
 
-enum TaskGroup { NeedsYou, Working, Ready, Done }
+// A task typed in by the user. It stays until it is ticked off, and then for the rest of that day.
+sealed class OwnTask
+{
+    public long Created, Done; // Unix milliseconds; Done is 0 until ticked off
+    public string Title = "";
+}
 
-// One line of work: a ticket with all its sessions, or a single session without a ticket.
+enum TaskGroup { ToDo, NeedsYou, Working, Ready, Done }
+
+// One line of work: a ticket with all its sessions, a single session without a ticket, or a typed task.
 sealed class TaskCard
 {
     public string Key, Id, Title, Detail;
@@ -31,6 +39,7 @@ sealed class TaskCard
     public int Count;
     public long Last;
     public bool Archived;
+    public OwnTask Own;
 
     public bool CanTick { get { return Group != TaskGroup.Working && !Archived; } }
 }
@@ -201,6 +210,8 @@ sealed class TaskData
     // Card key to the time it was ticked off, in Unix milliseconds.
     public readonly Dictionary<string, long> Ticks = new Dictionary<string, long>();
 
+    public readonly List<OwnTask> Own = new List<OwnTask>();
+
     readonly Dictionary<string, TaskSession> cache = new Dictionary<string, TaskSession>();
     List<TaskSession> sessions = new List<TaskSession>();
     DateTime cacheDay;
@@ -283,6 +294,16 @@ sealed class TaskData
                     : ticked || show.Archived ? TaskGroup.Done
                     : show.Live == "waiting" || show.Category == "blocked" ? TaskGroup.NeedsYou : TaskGroup.Ready,
                 Count = pair.Value.Count, Last = show.Last, Archived = show.Archived,
+            });
+        }
+        foreach (var own in Own)
+        {
+            if (own.Done > 0 && own.Done < midnight) continue;
+            cards.Add(new TaskCard
+            {
+                Key = "own_" + own.Created, Id = "", Title = own.Title, Detail = "",
+                Group = own.Done > 0 ? TaskGroup.Done : TaskGroup.ToDo,
+                Count = 1, Last = own.Created, Own = own,
             });
         }
         cards.Sort((a, b) =>
@@ -424,7 +445,7 @@ sealed class TaskList : Form
 {
     // Logical pixels.
     const int DefaultW = 340, DefaultH = 560, MinW = 260, MinH = 200, OwlGap = 8;
-    const int HeaderH = 36, ListTop = 79, FooterH = 27, ResizeEdge = 6, Margins = 12, Button = 28, WheelStep = 48;
+    const int HeaderH = 36, ListTop = 79, FooterH = 27, ResizeEdge = 6, Margins = 12, Button = 28, InputH = 32, WheelStep = 48;
     const int RefreshMs = 5000;
 
     const TextFormatFlags Plain = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
@@ -442,14 +463,15 @@ sealed class TaskList : Form
     static readonly Color Accent = Color.FromArgb(0x82, 0xaa, 0xff);
     static readonly Color Success = Color.FromArgb(0xad, 0xdb, 0x67);
     static readonly Color Warning = Color.FromArgb(0xff, 0xcb, 0x8b);
+    static readonly Color Purple = Color.FromArgb(0xc7, 0x92, 0xea);
     static readonly Color Line = Color.FromArgb(0x1a, 0xe6, 0xea, 0xf3);
     static readonly Color Thumb = Color.FromArgb(0x40, 0xe6, 0xea, 0xf3);
     static readonly Color HotBack = Color.FromArgb(0x40, 0x80, 0x80, 0x80);
 
-    static readonly string[] GroupNames = { "NEEDS YOU", "WORKING NOW", "READY TO CHECK", "DONE TODAY" };
-    static readonly Color[] GroupColors = { Warning, Success, Accent, Muted };
+    static readonly string[] GroupNames = { "TO DO", "NEEDS YOU", "WORKING NOW", "READY TO CHECK", "DONE TODAY" };
+    static readonly Color[] GroupColors = { Purple, Warning, Success, Accent, Muted };
 
-    enum Part { None, Pin, Close, Card, Tick }
+    enum Part { None, Add, Pin, Close, Card, Tick }
 
     // A group heading (no card) or a card, placed in the scrolled list's own pixels.
     sealed class Row
@@ -469,7 +491,9 @@ sealed class TaskList : Form
     readonly ToolTip tip = new ToolTip();
     readonly Font titleFont, summaryFont, groupFont, textFont, smallFont, closeFont, tickFont;
 
-    Rectangle pinBox, closeBox;
+    Rectangle addBox, pinBox, closeBox, inputBox;
+    TextBox input; // open while a task is typed
+    OwnTask editing; // the task being changed, or null for a new one
     string footer = "", tipText = "";
     int done, total, scroll, contentH;
 
@@ -540,7 +564,7 @@ sealed class TaskList : Form
         if (at.Y < edge) return Native.HTTOP + side;
         if (at.Y >= Height - edge) return Native.HTBOTTOM + side;
         if (side > 0) return Native.HTLEFT + side - 1;
-        bool drags = at.Y < Px(ListTop) && !pinBox.Contains(at) && !closeBox.Contains(at);
+        bool drags = at.Y < ListY && !addBox.Contains(at) && !pinBox.Contains(at) && !closeBox.Contains(at);
         return drags ? Native.HTCAPTION : Native.HTCLIENT;
     }
 
@@ -560,7 +584,7 @@ sealed class TaskList : Form
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
-        if (e.X >= Width - Px(Margins) && e.Y >= Px(ListTop) && contentH > ViewH)
+        if (e.X >= Width - Px(Margins) && e.Y >= ListY && contentH > ViewH)
         {
             var thumb = ThumbBox();
             if (e.Y < thumb.Top) ScrollTo(scroll - ViewH);
@@ -579,7 +603,7 @@ sealed class TaskList : Form
         if (thumbGrab >= 0)
         {
             int free = ViewH - ThumbBox().Height;
-            if (free > 0) ScrollTo((int)((long)(e.Y - thumbGrab - Px(ListTop)) * (contentH - ViewH) / free));
+            if (free > 0) ScrollTo((int)((long)(e.Y - thumbGrab - ListY) * (contentH - ViewH) / free));
             return;
         }
         UpdateHot(e.Location);
@@ -616,6 +640,12 @@ sealed class TaskList : Form
         if (e.KeyCode == Keys.Escape) Close();
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        KeepInput();
+        base.OnFormClosing(e);
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         timer.Dispose();
@@ -627,6 +657,11 @@ sealed class TaskList : Form
     void Press(Part part, Row row)
     {
         if (part == Part.Close) Close();
+        else if (part == Part.Add)
+        {
+            if (input == null) OpenInput(null);
+            else KeepInput();
+        }
         else if (part == Part.Pin)
         {
             TopMost = !TopMost;
@@ -636,12 +671,82 @@ sealed class TaskList : Form
         }
         else if (part == Part.Tick)
         {
-            if (row.Card.Group == TaskGroup.Done) data.Ticks.Remove(row.Card.Key);
+            bool isDone = row.Card.Group == TaskGroup.Done;
+            if (row.Card.Own != null) row.Card.Own.Done = isDone ? 0 : TaskData.Ms(DateTime.Now);
+            else if (isDone) data.Ticks.Remove(row.Card.Key);
             else data.Ticks[row.Card.Key] = TaskData.Ms(DateTime.Now);
             SaveSettings();
             ShowCards();
         }
-        else if (part == Part.Card) OpenSession(row.Card.Id);
+        else if (part == Part.Card)
+        {
+            if (row.Card.Own != null) OpenInput(row.Card.Own);
+            else OpenSession(row.Card.Id);
+        }
+    }
+
+    // Opens the typing box above the cards, for a new task or to change one.
+    void OpenInput(OwnTask task)
+    {
+        KeepInput();
+        editing = task;
+        input = new TextBox
+        {
+            BorderStyle = BorderStyle.None, BackColor = CardBack, ForeColor = Primary, Font = titleFont,
+            MaxLength = 300, Text = task != null ? task.Title : "",
+        };
+        input.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Escape) return;
+            e.SuppressKeyPress = true;
+            if (e.KeyCode == Keys.Enter) SaveInput();
+            else CloseInput();
+        };
+        LayoutRows();
+        Controls.Add(input);
+        input.Focus();
+        input.SelectionStart = input.TextLength;
+    }
+
+    // Enter: adds the task and stays open for the next one, or changes the task. No text deletes it.
+    void SaveInput()
+    {
+        string text = input.Text.Trim();
+        if (editing == null && text.Length > 0)
+        {
+            long now = TaskData.Ms(DateTime.Now);
+            while (data.Own.Exists(t => t.Created == now)) now++;
+            data.Own.Add(new OwnTask { Created = now, Title = text });
+            input.Clear();
+            scroll = 0;
+        }
+        else
+        {
+            if (editing != null && text.Length > 0) editing.Title = text;
+            else if (editing != null) data.Own.Remove(editing);
+            CloseInput();
+        }
+        SaveSettings();
+        ShowCards();
+    }
+
+    // Closing the box or the list any way but Esc keeps what was typed.
+    void KeepInput()
+    {
+        if (input != null && input.Text.Trim().Length > 0) SaveInput();
+        CloseInput();
+    }
+
+    void CloseInput()
+    {
+        if (input == null) return;
+        var box = input;
+        input = null;
+        editing = null;
+        Controls.Remove(box);
+        box.Dispose();
+        Focus();
+        LayoutRows();
     }
 
     void OpenSession(string id)
@@ -660,7 +765,11 @@ sealed class TaskList : Form
             footer = "Click a card to open it  ·  checked " + DateTime.Now.ToString("HH:mm");
             ShowCards();
         }
-        catch (Exception e) { ShowProblem(e); }
+        catch (Exception e)
+        {
+            ShowCards();
+            ShowProblem(e);
+        }
         // Takes about a millisecond and keeps the heap from growing between checks.
         GC.Collect();
     }
@@ -692,7 +801,10 @@ sealed class TaskList : Form
         if (hot != Part.None) UpdateHot(PointToClient(Control.MousePosition));
     }
 
-    int ViewH { get { return Math.Max(0, Height - Px(ListTop) - Px(FooterH)); } }
+    // The cards start lower while a task is typed.
+    int ListY { get { return Px(ListTop) + (input != null ? Px(InputH + 6) : 0); } }
+
+    int ViewH { get { return Math.Max(0, Height - ListY - Px(FooterH)); } }
 
     void LayoutRows()
     {
@@ -702,6 +814,12 @@ sealed class TaskList : Form
         pinBox = new Rectangle(closeBox.Left - pinW, buttonY, pinW, button);
 
         int left = Px(Margins), width = Width - left * 2, y = Px(8);
+        addBox = new Rectangle(left + width - button, Px(40), button, button);
+        if (input != null)
+        {
+            inputBox = new Rectangle(left, Px(ListTop + 6), width, Px(InputH));
+            input.SetBounds(left + Px(11), inputBox.Y + (inputBox.Height - input.Height) / 2, width - Px(22), input.Height);
+        }
         foreach (var row in rows)
         {
             var card = row.Card;
@@ -743,17 +861,18 @@ sealed class TaskList : Form
     {
         int height = Math.Max(Px(24), ViewH * ViewH / Math.Max(1, contentH));
         int top = contentH <= ViewH ? 0 : (int)((long)(ViewH - height) * scroll / (contentH - ViewH));
-        return new Rectangle(Width - Px(10), Px(ListTop) + top, Px(6), height);
+        return new Rectangle(Width - Px(10), ListY + top, Px(6), height);
     }
 
     void UpdateHot(Point at)
     {
         if (closeBox.Contains(at)) SetHot(Part.Close, null);
+        else if (addBox.Contains(at)) SetHot(Part.Add, null);
         else if (pinBox.Contains(at)) SetHot(Part.Pin, null);
         else
         {
-            bool inList = at.Y >= Px(ListTop) && at.Y < Px(ListTop) + ViewH;
-            var spot = new Point(at.X, at.Y - Px(ListTop) + scroll);
+            bool inList = at.Y >= ListY && at.Y < ListY + ViewH;
+            var spot = new Point(at.X, at.Y - ListY + scroll);
             var row = inList ? rows.Find(r => r.Card != null && r.Bounds.Contains(spot)) : null;
             SetHot(row == null ? Part.None : row.Tick.Contains(spot) ? Part.Tick : Part.Card, row);
         }
@@ -772,9 +891,10 @@ sealed class TaskList : Form
     void UpdateTip()
     {
         string text = hot == Part.Close ? "Close"
+            : hot == Part.Add ? "Add a task"
             : hot == Part.Pin ? (TopMost ? "Stays above other windows. Click to turn off." : "Click to keep above other windows.")
             : hot == Part.Tick ? (hotRow.Card.Group == TaskGroup.Done ? "Not done after all" : "Mark as done")
-            : hot == Part.Card ? (hotRow.Card.Detail.Length > 0 ? Fold(hotRow.Card.Detail) : "Open session") : "";
+            : hot == Part.Card ? (hotRow.Card.Own != null ? "Change or delete" : hotRow.Card.Detail.Length > 0 ? Fold(hotRow.Card.Detail) : "Open session") : "";
         if (text == tipText) return;
         tipText = text;
         tip.SetToolTip(this, text);
@@ -797,7 +917,7 @@ sealed class TaskList : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        int listTop = Px(ListTop), left = Px(Margins), width = Width - left * 2;
+        int listTop = ListY, left = Px(Margins), width = Width - left * 2;
         g.Clear(Back);
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -821,24 +941,26 @@ sealed class TaskList : Form
         TextRenderer.DrawText(g, today, titleFont, new Rectangle(left, Px(4), pinBox.Left - Px(6) - left, Px(Button)), Accent, OneLine);
         DrawButton(g, Part.Pin, PinText, textFont, pinBox, TopMost ? Success : Secondary);
         DrawButton(g, Part.Close, "\u2715", closeFont, closeBox, Secondary);
+        DrawButton(g, Part.Add, "+", tickFont, addBox, Accent);
 
-        string summary = total > 0 ? done + " of " + total + " done" : "No sessions yet today";
-        TextRenderer.DrawText(g, summary, summaryFont, new Rectangle(left, Px(46), width, Px(19)), Primary, OneLine);
+        string summary = total > 0 ? done + " of " + total + " done" : "No tasks yet today";
+        TextRenderer.DrawText(g, summary, summaryFont, new Rectangle(left, Px(46), addBox.Left - left, Px(19)), Primary, OneLine);
         Fill(g, Line, left, Px(71), width, Px(6));
         if (total > 0) Fill(g, Success, left, Px(71), width * done / total, Px(6));
-        TextRenderer.DrawText(g, footer, smallFont, new Rectangle(left, Height - Px(FooterH - 6), width, Px(15)), Muted, OneLine);
+        if (input != null)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            DrawBox(g, inputBox, Accent);
+        }
+        string hint = input == null || footer.StartsWith("Problem") ? footer
+            : editing == null ? "Enter adds it  ·  Esc cancels" : "Enter saves  ·  no text deletes  ·  Esc cancels";
+        TextRenderer.DrawText(g, hint, smallFont, new Rectangle(left, Height - Px(FooterH - 6), width, Px(15)), Muted, OneLine);
     }
 
     void DrawCard(Graphics g, Row row, Rectangle box)
     {
         var card = row.Card;
-        using (var shape = Look.RoundRect(box.X, box.Y, box.Width - 1, box.Height - 1, Px(6)))
-        using (var fill = new SolidBrush(CardBack))
-        using (var edge = new Pen(hotRow == row && hot == Part.Card ? Accent : Line))
-        {
-            g.FillPath(fill, shape);
-            g.DrawPath(edge, shape);
-        }
+        DrawBox(g, box, hotRow == row && hot == Part.Card ? Accent : Line);
 
         int x = box.X + Px(11), y = box.Y + Px(9);
         TextRenderer.DrawText(g, row.Text, titleFont, new Rectangle(x, y, row.TextW, row.TitleH), row.Color, Wrapped);
@@ -850,7 +972,7 @@ sealed class TaskList : Form
         }
         if (card.Group != TaskGroup.Done)
         {
-            string meta = card.Group == TaskGroup.Working ? "Claude is on it" : Age(card.Last);
+            string meta = card.Group == TaskGroup.Working ? "Claude is on it" : (card.Own != null ? "Added " : "") + Age(card.Last);
             if (card.Count > 1) meta += "  ·  " + card.Count + " sessions today";
             TextRenderer.DrawText(g, meta, smallFont, new Rectangle(x, y, row.TextW, Px(15)), Muted, OneLine);
         }
@@ -861,6 +983,17 @@ sealed class TaskList : Form
         if (hotRow == row && hot == Part.Tick) FillRound(g, HotBack, tick, 4);
         bool isDone = card.Group == TaskGroup.Done;
         TextRenderer.DrawText(g, isDone ? "\u2611" : "\u2610", tickFont, tick, isDone ? Success : Secondary, Centred);
+    }
+
+    void DrawBox(Graphics g, Rectangle box, Color line)
+    {
+        using (var shape = Look.RoundRect(box.X, box.Y, box.Width - 1, box.Height - 1, Px(6)))
+        using (var fill = new SolidBrush(CardBack))
+        using (var edge = new Pen(line))
+        {
+            g.FillPath(fill, shape);
+            g.DrawPath(edge, shape);
+        }
     }
 
     void DrawButton(Graphics g, Part part, string text, Font font, Rectangle box, Color color)
@@ -900,7 +1033,8 @@ sealed class TaskList : Form
         long minutes = (TaskData.Ms(DateTime.Now) - ms) / 60000;
         if (minutes < 1) return "just now";
         if (minutes < 60) return minutes + "m ago";
-        return minutes / 60 + "h ago";
+        if (minutes < 24 * 60) return minutes / 60 + "h ago";
+        return minutes / (24 * 60) + "d ago";
     }
 
     // On the side of the owl with more room, level with it, and all on the owl's screen.
@@ -927,10 +1061,26 @@ sealed class TaskList : Form
                 else if (name == "height") height = json.Number();
                 else if (name == "topmost") TopMost = json.Bool();
                 else if (name == "ticks") json.Object(key => data.Ticks[key] = (long)json.Number());
+                else if (name == "tasks") json.Object(key =>
+                {
+                    var own = new OwnTask { Created = long.Parse(key, CultureInfo.InvariantCulture) };
+                    json.Object(inner =>
+                    {
+                        if (inner == "title") own.Title = json.String() ?? "";
+                        else if (inner == "done") own.Done = (long)json.Number();
+                        else json.Skip();
+                    });
+                    data.Own.Add(own);
+                });
                 else json.Skip();
             });
         }
-        catch { }
+        catch
+        {
+            // The next save replaces the file, so keep a copy of typed tasks that could not be read.
+            try { File.Copy(settingsPath, settingsPath + ".bad", true); }
+            catch { }
+        }
         return new Size(Math.Max(MinimumSize.Width, (int)Math.Round(width * scale)), Math.Max(MinimumSize.Height, (int)Math.Round(height * scale)));
     }
 
@@ -941,11 +1091,17 @@ sealed class TaskList : Form
         var ticks = new List<string>();
         foreach (var tick in data.Ticks)
         {
-            if (tick.Value >= midnight) ticks.Add("\"" + tick.Key.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\": " + tick.Value);
+            if (tick.Value >= midnight) ticks.Add(Quote(tick.Key) + ": " + tick.Value);
+        }
+        var tasks = new List<string>();
+        foreach (var own in data.Own)
+        {
+            if (own.Done == 0 || own.Done >= midnight)
+                tasks.Add("\"" + own.Created + "\": {\"title\": " + Quote(own.Title) + ", \"done\": " + own.Done + "}");
         }
         string text = string.Format(CultureInfo.InvariantCulture,
-            "{{\"width\": {0}, \"height\": {1}, \"topmost\": {2}, \"ticks\": {{{3}}}}}\r\n",
-            Width / scale, Height / scale, TopMost ? "true" : "false", string.Join(", ", ticks));
+            "{{\"width\": {0}, \"height\": {1}, \"topmost\": {2}, \"ticks\": {{{3}}}, \"tasks\": {{{4}}}}}\r\n",
+            Width / scale, Height / scale, TopMost ? "true" : "false", string.Join(", ", ticks), string.Join(", ", tasks));
         try
         {
             string temp = settingsPath + ".tmp";
@@ -954,5 +1110,17 @@ sealed class TaskList : Form
             else File.Move(temp, settingsPath);
         }
         catch (Exception e) { ShowProblem(e); }
+    }
+
+    static string Quote(string text)
+    {
+        var quoted = new StringBuilder("\"");
+        foreach (char c in text)
+        {
+            if (c < ' ') quoted.Append("\\u").Append(((int)c).ToString("x4"));
+            else if (c == '"' || c == '\\') quoted.Append('\\').Append(c);
+            else quoted.Append(c);
+        }
+        return quoted.Append('"').ToString();
     }
 }
